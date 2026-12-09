@@ -28,9 +28,11 @@ When you're remoted into a handful of near-identical machines, every desktop loo
 | `{IP}` | IPv4 address(es) |
 | `{OS}` | Windows edition and version |
 | `{SESSION}` | `Remote` or `Console` |
+| `{SCREEN}` | This monitor's Windows display number |
+| `{SCREENS}` | How many monitors are connected |
 | `%ANY_ENV_VAR%` | Any environment variable |
 
-Default text is `{COMPUTERNAME}` on one line and `{USERNAME} | {IP}` on the next.
+Default text is `{COMPUTERNAME}` on one line and `{USERNAME} | {IP}` on the next. When the label shows on all monitors and more than one is connected, a `Screen N` line is added automatically, unless your text already uses `{SCREEN}`.
 
 ## Installing
 

@@ -26,8 +26,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 namespace RemoteComputerID
 {
@@ -59,10 +59,10 @@ namespace RemoteComputerID
         public bool Bold = true;
         public Color ForeColor = Color.White;
         public Color BackColor = Color.FromArgb(200, 30, 30);
-        public int Opacity = 85;
+        public int Opacity = 50;
         public bool ClickThrough = true;
         public bool OnlyInRemote = false;
-        public bool AllScreens = false;
+        public bool AllScreens = true;
         public bool Visible = true;
 
         public static readonly string[] Positions =
@@ -130,7 +130,7 @@ namespace RemoteComputerID
             var inv = CultureInfo.InvariantCulture;
             var sb = new StringBuilder();
             sb.AppendLine("; Remote Computer ID settings. Use \\n for a new line in Text.");
-            sb.AppendLine("; Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} and %ENV_VARS%");
+            sb.AppendLine("; Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%");
             sb.AppendLine("Text=" + Text.Replace("\r", "").Replace("\n", "\\n"));
             sb.AppendLine("Position=" + Position);
             sb.AppendLine("Margin=" + Margin.ToString(inv));
@@ -160,6 +160,21 @@ namespace RemoteComputerID
     static class Tokens
     {
         static readonly Regex TokenRx = new Regex(@"\{(\w+)\}", RegexOptions.Compiled);
+
+        static readonly Regex ScreenRx = new Regex(@"\{SCREEN(S)?\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        // Per-monitor tokens, applied after Expand: {SCREEN} = this monitor's
+        // Windows display number, {SCREENS} = how many monitors there are.
+        public static string ForScreen(string text, Screen sc)
+        {
+            return ScreenRx.Replace(text, delegate (Match m)
+            {
+                if (m.Groups[1].Success) return Screen.AllScreens.Length.ToString(CultureInfo.InvariantCulture);
+                var num = Regex.Match(sc.DeviceName, @"(\d+)$"); // \\.\DISPLAY2 -> 2
+                if (num.Success) return num.Groups[1].Value;
+                return (Array.IndexOf(Screen.AllScreens, sc) + 1).ToString(CultureInfo.InvariantCulture);
+            });
+        }
 
         public static string Expand(string text)
         {
@@ -328,6 +343,8 @@ namespace RemoteComputerID
             Relayout();
         }
 
+        public Screen Monitor { get { return screen; } }
+
         public void SetText(string newText)
         {
             if (newText == text) return;
@@ -380,7 +397,7 @@ namespace RemoteComputerID
         readonly ContextMenuStrip menu;
         readonly List<Overlay> overlays = new List<Overlay>();
         readonly System.Windows.Forms.Timer timer;
-        readonly ToolStripMenuItem miShow, miStartup;
+        readonly ToolStripMenuItem miShow, miAllScreens, miStartup;
         SettingsForm settingsForm;
         Icon trayIcon;
         volatile bool dirty;
@@ -393,12 +410,13 @@ namespace RemoteComputerID
             menu = new ContextMenuStrip();
             var miHeader = new ToolStripMenuItem(Environment.MachineName) { Enabled = false };
             miShow = new ToolStripMenuItem("Show overlay", null, delegate { s.Visible = !s.Visible; s.Save(); Rebuild(); });
+            miAllScreens = new ToolStripMenuItem("Show on all monitors", null, delegate { s.AllScreens = !s.AllScreens; s.Save(); Rebuild(); });
             var miSettings = new ToolStripMenuItem("Settings...", null, delegate { ShowSettings(); });
             miSettings.Font = new Font(miSettings.Font, FontStyle.Bold);
             miStartup = new ToolStripMenuItem("Start with Windows", null, delegate { Startup.Set(!Startup.IsEnabled()); });
             var miExit = new ToolStripMenuItem("Exit", null, delegate { Quit(); });
-            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miSettings, miStartup, new ToolStripSeparator(), miExit });
-            menu.Opening += delegate { miShow.Checked = s.Visible; miStartup.Checked = Startup.IsEnabled(); };
+            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miExit });
+            menu.Opening += delegate { miShow.Checked = s.Visible; miAllScreens.Checked = s.AllScreens; miStartup.Checked = Startup.IsEnabled(); };
 
             tray = new NotifyIcon { ContextMenuStrip = menu, Text = Clip("Remote Computer ID: " + Environment.MachineName, 63) };
             tray.DoubleClick += delegate { ShowSettings(); };
@@ -427,9 +445,20 @@ namespace RemoteComputerID
             foreach (var o in overlays) o.ForceTop();
             if (++ticks % 15 == 0 && overlays.Count > 0) // refresh tokens (IP etc.) every ~30 s
             {
-                string t = Tokens.Expand(s.Text);
-                foreach (var o in overlays) o.SetText(t);
+                string t = Tokens.Expand(Template());
+                foreach (var o in overlays) o.SetText(Tokens.ForScreen(t, o.Monitor));
             }
+        }
+
+        // With labels on several monitors, add the screen number automatically
+        // unless the user's text already places {SCREEN} somewhere.
+        string Template()
+        {
+            string t = s.Text ?? "";
+            if (s.AllScreens && Screen.AllScreens.Length > 1 &&
+                t.IndexOf("{SCREEN}", StringComparison.OrdinalIgnoreCase) < 0)
+                t += "\nScreen {SCREEN}";
+            return t;
         }
 
         void Rebuild()
@@ -440,13 +469,13 @@ namespace RemoteComputerID
             bool show = s.Visible && (!s.OnlyInRemote || SystemInformation.TerminalServerSession);
             if (!show) return;
 
-            string text = Tokens.Expand(s.Text);
+            string text = Tokens.Expand(Template());
             Screen[] screens = s.AllScreens ? Screen.AllScreens : new[] { Screen.PrimaryScreen };
             foreach (var sc in screens)
             {
                 var o = new Overlay(sc) { ContextMenuStrip = menu };
                 o.DoubleClick += delegate { ShowSettings(); };
-                o.Apply(s, text);
+                o.Apply(s, Tokens.ForScreen(text, sc));
                 o.Show();
                 overlays.Add(o);
             }
@@ -558,7 +587,7 @@ namespace RemoteComputerID
             Row(t, "", new Label
             {
                 AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(340, 0),
-                Text = "Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION}\nEnvironment variables such as %USERDNSDOMAIN% also work."
+                Text = "Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USERDNSDOMAIN% also work."
             });
 
             pos = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
