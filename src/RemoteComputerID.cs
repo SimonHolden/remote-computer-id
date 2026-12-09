@@ -1,4 +1,4 @@
-// Remote Computer ID: tiny always-on-top overlay + tray icon that identifies
+﻿// Remote Computer ID: tiny always-on-top overlay + tray icon that identifies
 // the machine you are looking at (handy over Remote Desktop).
 // Written for the C# 5 compiler that ships with Windows (.NET Framework 4.x).
 
@@ -26,8 +26,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 namespace RemoteComputerID
 {
@@ -469,7 +469,9 @@ namespace RemoteComputerID
 
         void UpdateIcon()
         {
-            using (var bmp = new Bitmap(32, 32))
+            // Draw at the exact size the tray uses so Windows doesn't rescale it.
+            int n = Math.Max(16, SystemInformation.SmallIconSize.Width);
+            using (var bmp = new Bitmap(n, n))
             {
                 using (var g = Graphics.FromImage(bmp))
                 using (var bg = new SolidBrush(Color.FromArgb(255, s.BackColor)))
@@ -478,15 +480,18 @@ namespace RemoteComputerID
                 using (var path = new GraphicsPath())
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.FillRectangle(bg, 0, 0, 32, 32);
+                    // Without this GDI+ treats pixel centres as integer coords,
+                    // which shifts everything half a pixel down and right.
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.FillRectangle(bg, 0, 0, n, n);
                     string letter = Environment.MachineName.Length > 0 ? Environment.MachineName.Substring(0, 1).ToUpperInvariant() : "?";
                     // Draw the glyph as a path and centre its actual ink bounds,
                     // so font padding and ascent/descent don't push it off centre.
-                    path.AddString(letter, family, (int)FontStyle.Bold, 22f, PointF.Empty, StringFormat.GenericTypographic);
+                    path.AddString(letter, family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
                     var b = path.GetBounds();
                     using (var m = new Matrix())
                     {
-                        m.Translate(16f - (b.X + b.Width / 2f), 16f - (b.Y + b.Height / 2f));
+                        m.Translate(n / 2f - (b.X + b.Width / 2f), n / 2f - (b.Y + b.Height / 2f));
                         path.Transform(m);
                     }
                     g.FillPath(fg, path);
