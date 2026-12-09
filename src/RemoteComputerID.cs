@@ -26,8 +26,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace RemoteComputerID
 {
@@ -474,14 +474,22 @@ namespace RemoteComputerID
                 using (var g = Graphics.FromImage(bmp))
                 using (var bg = new SolidBrush(Color.FromArgb(255, s.BackColor)))
                 using (var fg = new SolidBrush(Color.FromArgb(255, s.ForeColor)))
-                using (var f = new Font("Segoe UI", 20, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                using (var family = new FontFamily("Segoe UI"))
+                using (var path = new GraphicsPath())
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                     g.FillRectangle(bg, 0, 0, 32, 32);
                     string letter = Environment.MachineName.Length > 0 ? Environment.MachineName.Substring(0, 1).ToUpperInvariant() : "?";
-                    g.DrawString(letter, f, fg, new RectangleF(0, 1, 32, 32), sf);
+                    // Draw the glyph as a path and centre its actual ink bounds,
+                    // so font padding and ascent/descent don't push it off centre.
+                    path.AddString(letter, family, (int)FontStyle.Bold, 22f, PointF.Empty, StringFormat.GenericTypographic);
+                    var b = path.GetBounds();
+                    using (var m = new Matrix())
+                    {
+                        m.Translate(16f - (b.X + b.Width / 2f), 16f - (b.Y + b.Height / 2f));
+                        path.Transform(m);
+                    }
+                    g.FillPath(fg, path);
                 }
                 IntPtr h = bmp.GetHicon();
                 Icon icon;
