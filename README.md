@@ -54,7 +54,7 @@ Windows 11 hides new tray icons, so look under the **^** arrow next to the clock
 
 ## Installing on macOS
 
-Grab `RemoteComputerID-mac.zip` from the [Releases page](https://github.com/SimonHolden/remote-computer-id/releases), unzip it and drag **Remote Computer ID** into Applications. It's not notarised, so the first time, right-click it and choose **Open** (or allow it under **System Settings > Privacy & Security**). Then click its menu bar icon and tick **Open at Login**.
+Download [`RemoteComputerID.dmg`](https://github.com/SimonHolden/remote-computer-id/releases/latest/download/RemoteComputerID.dmg), open it and drag **Remote Computer ID** onto the Applications shortcut. It's not notarised, so the first time, right-click it and choose **Open** (or allow it under **System Settings > Privacy & Security**). Then click its menu bar icon and tick **Open at Login**.
 
 Or clone the repo and use the install script:
 
@@ -111,9 +111,9 @@ On a Mac:
 ./mac/build.sh
 ```
 
-Needs only the Xcode Command Line Tools (`xcode-select --install`). It builds a universal app (Apple silicon and Intel, macOS 12 or later) to `bin/Remote Computer ID.app`, plus `bin/RemoteComputerID-mac.zip` for releases.
+Needs only the Xcode Command Line Tools (`xcode-select --install`). It builds a universal app (Apple silicon and Intel, macOS 12 or later) to `bin/Remote Computer ID.app`, plus `bin/RemoteComputerID.dmg` and `bin/RemoteComputerID-mac.zip` (used by the updater) for releases.
 
-Releases are built by GitHub Actions: pushing a tag such as `v1.2.3` builds both apps, writes `SHA256SUMS.txt` and attaches all three to that release. Bump the version in `src/RemoteComputerID.cs` and `mac/Info.plist` first, since the updater compares those with the tag.
+Releases are built by GitHub Actions: pushing a tag such as `v1.2.3` builds both apps, writes `SHA256SUMS.txt` and attaches it with the exe, the Mac disk image and the Mac zip to that release. Bump the version in `src/RemoteComputerID.cs` and `mac/Info.plist` first, since the updater compares those with the tag.
 
 ## Limitations
 

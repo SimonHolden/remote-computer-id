@@ -1,6 +1,6 @@
 # Builds the Windows exe and the Mac app on GitHub's own machines.
 # - Pull requests: build both, to check they compile.
-# - Pushing a tag like v1.2.3: build both, write SHA256SUMS.txt, attach all three
+# - Pushing a tag like v1.2.3: build both, write SHA256SUMS.txt, attach the files
 #   to that release (creating it if needed) and publish it. The in-app updater
 #   only installs a download that matches SHA256SUMS.txt.
 name: Build and release
@@ -36,7 +36,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mac
-          path: bin/RemoteComputerID-mac.zip
+          path: |
+            bin/RemoteComputerID-mac.zip
+            bin/RemoteComputerID.dmg
           if-no-files-found: error
 
   release:
@@ -51,7 +53,7 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum RemoteComputerID.exe RemoteComputerID-mac.zip > SHA256SUMS.txt
+          sha256sum RemoteComputerID.exe RemoteComputerID-mac.zip RemoteComputerID.dmg > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Attach to release and publish
         env:
@@ -61,6 +63,6 @@ jobs:
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft
           fi
-          gh release upload "$TAG" dist/RemoteComputerID.exe dist/RemoteComputerID-mac.zip dist/SHA256SUMS.txt \
+          gh release upload "$TAG" dist/RemoteComputerID.exe dist/RemoteComputerID-mac.zip dist/RemoteComputerID.dmg dist/SHA256SUMS.txt \
             -R "$GITHUB_REPOSITORY" --clobber
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
