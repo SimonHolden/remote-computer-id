@@ -46,6 +46,7 @@ struct Settings {
     var allScreens = true
     var visible = true
     var autoUpdate = true
+    var iconText = "" // menu bar icon; blank = first letter of the computer name
 
     static let positions = ["TopLeft", "TopCenter", "TopRight", "BottomLeft", "BottomCenter", "BottomRight"]
     static let positionNames = ["Top left", "Top centre", "Top right", "Bottom left", "Bottom centre", "Bottom right"]
@@ -84,10 +85,22 @@ struct Settings {
             case "allscreens": s.allScreens = parseBool(v)
             case "visible": s.visible = parseBool(v)
             case "autoupdate": s.autoUpdate = parseBool(v)
+            case "icontext": s.iconText = clipIcon(v)
             default: break
             }
         }
         return s
+    }
+
+    // Up to two characters (as the user sees them, so an emoji counts as one).
+    static func clipIcon(_ v: String) -> String {
+        String(v.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
+    }
+
+    func iconLabel(computerName name: String) -> String {
+        let t = Settings.clipIcon(iconText)
+        if !t.isEmpty { return t }
+        return name.isEmpty ? "?" : String(name.prefix(1)).uppercased()
     }
 
     static func parseBool(_ v: String) -> Bool {
@@ -113,6 +126,7 @@ struct Settings {
             "AllScreens=" + b(allScreens),
             "Visible=" + b(visible),
             "AutoUpdate=" + b(autoUpdate),
+            "IconText=" + iconText,
         ]
         do {
             try FileManager.default.createDirectory(at: Settings.userURL.deletingLastPathComponent(),
@@ -499,22 +513,45 @@ enum Draw {
             for i in 0..<n {
                 if let g = CTFontCreatePathForGlyph(runFont, glyphs[i], nil) {
                     path.addPath(g, transform: CGAffineTransform(translationX: pos[i].x, y: pos[i].y))
+                } else {
+                    // No outline but visible (a colour emoji is a bitmap): can't be drawn as a path.
+                    var gl = glyphs[i], r = CGRect.zero
+                    CTFontGetBoundingRectsForGlyphs(runFont, .default, &gl, &r, 1)
+                    if !r.isEmpty { return nil }
                 }
             }
         }
         return path.isEmpty ? nil : path
     }
 
-    static func centred(_ s: String, font: NSFont, in rect: NSRect, color: NSColor) {
-        guard let ctx = NSGraphicsContext.current?.cgContext,
-              let path = textPath(s, font: font) ?? textPath("?", font: font) else { return }
-        let b = path.boundingBoxOfPath
+    // Centres the text's ink in rect, shrinking it if needed to fit within `fit`.
+    static func centred(_ s: String, font: NSFont, in rect: NSRect, color: NSColor, fit: NSSize? = nil) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        func place(_ b: CGRect) {
+            var k: CGFloat = 1
+            if let fit, b.width > 0, b.height > 0 { k = min(1, fit.width / b.width, fit.height / b.height) }
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.scaleBy(x: k, y: k)
+            ctx.translateBy(x: -b.midX, y: -b.midY)
+        }
         ctx.saveGState()
-        ctx.translateBy(x: rect.midX - b.midX, y: rect.midY - b.midY)
-        ctx.addPath(path)
-        ctx.setFillColor(color.cgColor)
-        ctx.fillPath()
-        ctx.restoreGState()
+        defer { ctx.restoreGState() }
+        if let path = textPath(s, font: font) {
+            place(path.boundingBoxOfPath)
+            ctx.addPath(path)
+            ctx.setFillColor(color.cgColor)
+            ctx.fillPath()
+        } else {
+            // Colour emoji and the like: draw as text, centred on its image bounds.
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [
+                .font: font, .foregroundColor: color]))
+            ctx.textMatrix = .identity
+            let b = CTLineGetImageBounds(line, ctx)
+            guard !b.isNull, !b.isEmpty else { return }
+            place(b)
+            ctx.textPosition = .zero
+            CTLineDraw(line, ctx)
+        }
     }
 
     // App icon for the bundle, rendered by build.sh via --render-icon.
@@ -866,13 +903,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func updateIcon() {
         let bg = s.backColor.withAlphaComponent(1), fg = s.foreColor.withAlphaComponent(1)
         let name = Tokens.computerName
-        let letter = name.isEmpty ? "?" : String(name.prefix(1)).uppercased()
+        let letter = s.iconLabel(computerName: name)
         let badge = available != nil
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             let box = rect.insetBy(dx: 1, dy: 1)
             bg.setFill()
             NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5).fill()
-            Draw.centred(letter, font: NSFont.systemFont(ofSize: 11.5, weight: .bold), in: box, color: fg)
+            Draw.centred(letter, font: NSFont.systemFont(ofSize: 11.5, weight: .bold), in: box, color: fg,
+                         fit: NSSize(width: box.width - 3, height: box.height - 3))
             if badge { // update available: small dot in the top-right corner
                 let dot = NSRect(x: rect.maxX - 7, y: rect.maxY - 7, width: 7, height: 7)
                 NSColor.white.setFill()
@@ -910,6 +948,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let clickThrough = NSButton(checkboxWithTitle: "Click-through (mouse passes through the overlay)", target: nil, action: nil)
     private let onlyRemote = NSButton(checkboxWithTitle: "Only show during Screen Sharing sessions", target: nil, action: nil)
     private let autoUpdate = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
+    private let iconField = NSTextField()
     private var fontName = "System", fontSize: CGFloat = 16, bold = true
 
     init(settings: Settings, onApply: @escaping @MainActor (Settings) -> Void, onClose: @escaping @MainActor () -> Void) {
@@ -985,6 +1024,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let opacityRow = NSStackView(views: [opacitySlider, opacityLabel])
         opacityRow.spacing = 8
 
+        iconField.placeholderString = Settings().iconLabel(computerName: Tokens.computerName)
+        iconField.alignment = .center
+        iconField.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        let iconHint = NSTextField(wrappingLabelWithString: "Up to 2 characters. Blank uses the first letter of the computer name.")
+        iconHint.preferredMaxLayoutWidth = 300
+        iconHint.textColor = .secondaryLabelColor
+        iconHint.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let iconRow = NSStackView(views: [iconField, iconHint])
+        iconRow.spacing = 8
+
         let empty = NSGridCell.emptyContentView
         let grid = NSGridView(views: [
             [label("Text:"), textScroll],
@@ -995,6 +1044,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             [label("Text colour:"), fgWell],
             [label("Background:"), bgWell],
             [label("Opacity:"), opacityRow],
+            [label("Menu bar icon:"), iconRow],
             [empty, allScreens],
             [empty, clickThrough],
             [empty, onlyRemote],
@@ -1008,7 +1058,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         grid.row(at: 0).rowAlignment = .none
         grid.row(at: 0).yPlacement = .top
         for r in [5, 6] { grid.row(at: r).rowAlignment = .none; grid.row(at: r).yPlacement = .center }
-        grid.row(at: 8).topPadding = 6
+        grid.row(at: 9).topPadding = 6
 
         let defaults = NSButton(title: "Defaults", target: self, action: #selector(resetDefaults))
         let apply = NSButton(title: "Apply", target: self, action: #selector(applyClicked))
@@ -1046,6 +1096,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         clickThrough.state = s.clickThrough ? .on : .off
         onlyRemote.state = s.onlyInRemote ? .on : .off
         autoUpdate.state = s.autoUpdate ? .on : .off
+        iconField.stringValue = s.iconText
         updateFontButton()
     }
 
@@ -1062,6 +1113,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         n.clickThrough = clickThrough.state == .on
         n.onlyInRemote = onlyRemote.state == .on
         n.autoUpdate = autoUpdate.state == .on
+        n.iconText = Settings.clipIcon(iconField.stringValue)
         n.visible = true
         return n
     }
