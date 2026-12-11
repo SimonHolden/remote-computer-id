@@ -29,8 +29,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyVersion("1.1.3.0")]
+[assembly: AssemblyFileVersion("1.1.3.0")]
 
 namespace RemoteComputerID
 {
@@ -1007,15 +1007,9 @@ namespace RemoteComputerID
             opacity = new NumericUpDown { Minimum = 10, Maximum = 100, Width = 80 };
             Row(t, "Opacity (%):", opacity);
 
-            iconText = new TextBox { Width = 40, TextAlign = HorizontalAlignment.Center };
-            var iconRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-            iconRow.Controls.Add(iconText);
-            iconRow.Controls.Add(new Label
-            {
-                AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(6, 6, 3, 3),
-                Text = "Up to 2 characters. Blank uses the first letter of the computer name."
-            });
-            Row(t, "Tray icon:", iconRow);
+            iconText = new TextBox { Width = 40, MaxLength = 2, TextAlign = HorizontalAlignment.Center };
+            new ToolTip().SetToolTip(iconText, "Up to 2 characters. Leave blank for the first letter of the computer name.");
+            Row(t, "Tray icon:", iconText);
 
             allScreens = new CheckBox { Text = "Show on all monitors", AutoSize = true };
             Row(t, "", allScreens);

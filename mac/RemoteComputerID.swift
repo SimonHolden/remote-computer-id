@@ -930,7 +930,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 // ------------------------------------------------------------------ settings window
 @MainActor
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private let original: Settings
     private let onApply: @MainActor (Settings) -> Void
     private let onClose: @MainActor () -> Void
@@ -1028,12 +1028,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         iconField.placeholderString = Settings().iconLabel(computerName: Tokens.computerName)
         iconField.alignment = .center
         iconField.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        let iconHint = NSTextField(wrappingLabelWithString: "Up to 2 characters. Blank uses the first letter of the computer name.")
-        iconHint.preferredMaxLayoutWidth = 300
-        iconHint.textColor = .secondaryLabelColor
-        iconHint.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        let iconRow = NSStackView(views: [iconField, iconHint])
-        iconRow.spacing = 8
+        iconField.toolTip = "Up to 2 characters. Leave blank for the first letter of the computer name."
+        iconField.delegate = self
 
         let empty = NSGridCell.emptyContentView
         let grid = NSGridView(views: [
@@ -1045,7 +1041,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             [label("Text colour:"), fgWell],
             [label("Background:"), bgWell],
             [label("Opacity:"), opacityRow],
-            [label("Menu bar icon:"), iconRow],
+            [label("Menu bar icon:"), iconField],
             [empty, allScreens],
             [empty, clickThrough],
             [empty, onlyRemote],
@@ -1123,6 +1119,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let c = max(0, min(2000, v))
         marginField.integerValue = c
         marginStepper.integerValue = c
+    }
+
+    // Keep the icon box to 2 characters as you type.
+    func controlTextDidChange(_ obj: Notification) {
+        if iconField.stringValue.count > 2 { iconField.stringValue = String(iconField.stringValue.prefix(2)) }
     }
 
     @objc private func marginEdited() { setMargin(marginField.integerValue) }
