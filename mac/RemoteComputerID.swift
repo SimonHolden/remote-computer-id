@@ -95,7 +95,7 @@ struct Settings {
         func b(_ x: Bool) -> String { x ? "True" : "False" }
         let lines = [
             "; Remote Computer ID settings. Use \\n for a new line in Text.",
-            "; Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%",
+            "; Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {TAILSCALE} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%",
             "Text=" + text.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "\\n"),
             "Position=" + position,
             "Margin=\(margin)",
@@ -158,7 +158,17 @@ enum Tokens {
         replace(screenRx, in: text) { m, _ in m.range(at: 1).location != NSNotFound ? "\(count)" : "\(number)" }
     }
 
+    // A line that only held tokens which came out empty (such as {TAILSCALE}
+    // while Tailscale is off) is dropped rather than left as a gap.
     static func expand(_ text: String) -> String {
+        text.components(separatedBy: "\n").compactMap { line -> String? in
+            let out = expandLine(line)
+            let blank = { (s: String) in s.trimmingCharacters(in: .whitespaces).isEmpty }
+            return blank(out) && !blank(line) ? nil : out
+        }.joined(separator: "\n")
+    }
+
+    private static func expandLine(_ text: String) -> String {
         let env = ProcessInfo.processInfo.environment
         let t = replace(envRx, in: text) { m, ns in
             let name = ns.substring(with: m.range(at: 1))
@@ -171,6 +181,7 @@ enum Tokens {
             case "USERNAME": return NSUserName()
             case "DOMAIN": return domain
             case "IP": return ips()
+            case "TAILSCALE": return tailscaleIP()
             case "OS": return osName
             case "SESSION": return isRemote() ? "Remote" : "Console"
             default: return ns.substring(with: m.range)
@@ -246,6 +257,28 @@ enum Tokens {
         }
         let all = first.isEmpty && gw.isEmpty ? rest : first + gw
         return all.isEmpty ? "no IP" : all.joined(separator: ", ")
+    }
+
+    // Tailscale's IPv4 address: 100.64.0.0/10 on a VPN tunnel (utun) interface.
+    // Checking only tunnels avoids mobile carriers that use the same range.
+    // Empty when Tailscale isn't connected.
+    static func tailscaleIP() -> String {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return "" }
+        defer { freeifaddrs(head) }
+        var p = head
+        while let ifa = p {
+            p = ifa.pointee.ifa_next
+            let flags = Int32(ifa.pointee.ifa_flags)
+            guard let sa = ifa.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+                  flags & IFF_UP != 0, flags & IFF_RUNNING != 0,
+                  String(cString: ifa.pointee.ifa_name).hasPrefix("utun") else { continue }
+            let a = UInt32(bigEndian: sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr })
+            if a >> 22 == (100 << 2 | 1) { // 100.64.0.0/10
+                return "\(a >> 24).\(a >> 16 & 0xFF).\(a >> 8 & 0xFF).\(a & 0xFF)"
+            }
+        }
+        return ""
     }
 
     // "Remote" while someone is connected with Screen Sharing / Apple Remote
@@ -692,7 +725,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         textScroll.heightAnchor.constraint(equalToConstant: 90).isActive = true
 
         let hint = NSTextField(wrappingLabelWithString:
-            "Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USER% also work.")
+            "Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {TAILSCALE} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USER% also work.")
         hint.textColor = .secondaryLabelColor
         hint.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         hint.preferredMaxLayoutWidth = 360

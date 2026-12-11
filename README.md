@@ -26,11 +26,14 @@ When you're remoted into a handful of near-identical machines, every desktop loo
 | `{USERNAME}` | Logged-in user |
 | `{DOMAIN}` | User's domain or workgroup |
 | `{IP}` | IPv4 address(es) |
+| `{TAILSCALE}` | Tailscale IPv4 address, or nothing when Tailscale isn't connected |
 | `{OS}` | Windows edition and version |
 | `{SESSION}` | `Remote` or `Console` |
 | `{SCREEN}` | This monitor's Windows display number |
 | `{SCREENS}` | How many monitors are connected |
 | `%ANY_ENV_VAR%` | Any environment variable |
+
+If `{TAILSCALE}` is on a line of its own, that line is left out while Tailscale is off.
 
 Default text is `{COMPUTERNAME}` on one line and `{USERNAME} | {IP}` on the next. When the label shows on all monitors and more than one is connected, a `Screen N` line is added automatically, unless your text already uses `{SCREEN}`.
 

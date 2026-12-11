@@ -130,7 +130,7 @@ namespace RemoteComputerID
             var inv = CultureInfo.InvariantCulture;
             var sb = new StringBuilder();
             sb.AppendLine("; Remote Computer ID settings. Use \\n for a new line in Text.");
-            sb.AppendLine("; Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%");
+            sb.AppendLine("; Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {TAILSCALE} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%");
             sb.AppendLine("Text=" + Text.Replace("\r", "").Replace("\n", "\\n"));
             sb.AppendLine("Position=" + Position);
             sb.AppendLine("Margin=" + Margin.ToString(inv));
@@ -176,9 +176,23 @@ namespace RemoteComputerID
             });
         }
 
+        // A line that only held tokens which came out empty (such as {TAILSCALE}
+        // while Tailscale is off) is dropped rather than left as a gap.
         public static string Expand(string text)
         {
-            text = Environment.ExpandEnvironmentVariables(text ?? "");
+            var lines = new List<string>();
+            foreach (var line in (text ?? "").Split('\n'))
+            {
+                string output = ExpandLine(line);
+                if (output.Trim().Length == 0 && line.Trim().Length > 0) continue;
+                lines.Add(output);
+            }
+            return string.Join("\n", lines.ToArray());
+        }
+
+        static string ExpandLine(string text)
+        {
+            text = Environment.ExpandEnvironmentVariables(text);
             return TokenRx.Replace(text, delegate (Match m)
             {
                 switch (m.Groups[1].Value.ToUpperInvariant())
@@ -187,6 +201,7 @@ namespace RemoteComputerID
                     case "USERNAME": return Environment.UserName;
                     case "DOMAIN": return Environment.UserDomainName;
                     case "IP": return Ips();
+                    case "TAILSCALE": return TailscaleIp();
                     case "OS": return OsName();
                     case "SESSION": return SystemInformation.TerminalServerSession ? "Remote" : "Console";
                     default: return m.Value;
@@ -219,6 +234,31 @@ namespace RemoteComputerID
             catch { }
             var list = withGateway.Count > 0 ? withGateway : other;
             return list.Count > 0 ? string.Join(", ", list.ToArray()) : "no IP";
+        }
+
+        // Tailscale's IPv4 address: 100.64.0.0/10 on the adapter Tailscale
+        // installs. Matching the adapter avoids mobile carriers that use the
+        // same range. Empty when Tailscale isn't connected.
+        static string TailscaleIp()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.Name.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        ni.Description.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        var a = ua.Address;
+                        if (a.AddressFamily != AddressFamily.InterNetwork) continue;
+                        byte[] b = a.GetAddressBytes();
+                        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return a.ToString();
+                    }
+                }
+            }
+            catch { }
+            return "";
         }
 
         static string os;
@@ -587,7 +627,7 @@ namespace RemoteComputerID
             Row(t, "", new Label
             {
                 AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(340, 0),
-                Text = "Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USERDNSDOMAIN% also work."
+                Text = "Tokens: {COMPUTERNAME} {USERNAME} {DOMAIN} {IP} {TAILSCALE} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USERDNSDOMAIN% also work."
             });
 
             pos = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
