@@ -85,7 +85,7 @@ To roll out the same look to every user on a machine, set it up once, copy that 
 
 ### Tray and menu bar icon
 
-The icon is a small square in your label colours with the first letter of the computer name. To show something else, such as a number or initials that tell similar machines apart, type up to two characters in **Tray icon** (Windows) or **Menu bar icon** (Mac) in Settings, or set `IconText=` in `settings.ini`. Leave it blank for the first letter. Two characters are drawn a little smaller so they fit. An emoji shows in colour on a Mac, but as a plain outline in the text colour on Windows.
+The icon is a small square in your label colours with the first letter of the computer name. To show something else, such as a number or initials that tell similar machines apart, type up to three characters in **Tray icon** (Windows) or **Menu bar icon** (Mac) in Settings, or set `IconText=` in `settings.ini`. Leave it blank for the first letter. Two or three characters are drawn smaller so they fit. An emoji shows in colour on a Mac, but as a plain outline in the text colour on Windows.
 
 ## Updates
 

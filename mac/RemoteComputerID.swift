@@ -92,9 +92,11 @@ struct Settings {
         return s
     }
 
-    // Up to two characters (as the user sees them, so an emoji counts as one).
+    static let iconMax = 3
+
+    // Up to three characters (as the user sees them, so an emoji counts as one).
     static func clipIcon(_ v: String) -> String {
-        String(v.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
+        String(v.trimmingCharacters(in: .whitespacesAndNewlines).prefix(iconMax))
     }
 
     func iconLabel(computerName name: String) -> String {
@@ -911,7 +913,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             bg.setFill()
             NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5).fill()
             Draw.centred(letter, font: NSFont.systemFont(ofSize: 11.5, weight: .bold), in: box, color: fg,
-                         fit: NSSize(width: box.width - 3, height: box.height - 3))
+                         fit: NSSize(width: box.width - 1.5, height: box.height - 3)) // near full width so 3 characters stay readable
             if badge { // update available: small dot in the top-right corner
                 let dot = NSRect(x: rect.maxX - 7, y: rect.maxY - 7, width: 7, height: 7)
                 NSColor.white.setFill()
@@ -1028,7 +1030,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         iconField.placeholderString = Settings().iconLabel(computerName: Tokens.computerName)
         iconField.alignment = .center
         iconField.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        iconField.toolTip = "Up to 2 characters. Leave blank for the first letter of the computer name."
+        iconField.toolTip = "Up to 3 characters. Leave blank for the first letter of the computer name."
         iconField.delegate = self
 
         let empty = NSGridCell.emptyContentView
@@ -1121,9 +1123,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         marginStepper.integerValue = c
     }
 
-    // Keep the icon box to 2 characters as you type.
+    // Keep the icon box to 3 characters as you type.
     func controlTextDidChange(_ obj: Notification) {
-        if iconField.stringValue.count > 2 { iconField.stringValue = String(iconField.stringValue.prefix(2)) }
+        if iconField.stringValue.count > Settings.iconMax { iconField.stringValue = String(iconField.stringValue.prefix(Settings.iconMax)) }
     }
 
     @objc private func marginEdited() { setMargin(marginField.integerValue) }

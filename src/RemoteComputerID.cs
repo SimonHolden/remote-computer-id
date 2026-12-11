@@ -29,8 +29,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.1.5.0")]
-[assembly: AssemblyFileVersion("1.1.5.0")]
+[assembly: AssemblyVersion("1.1.6.0")]
+[assembly: AssemblyFileVersion("1.1.6.0")]
 
 namespace RemoteComputerID
 {
@@ -303,12 +303,14 @@ namespace RemoteComputerID
             return s;
         }
 
-        // Up to two characters as the user sees them (an emoji counts as one).
+        public const int IconMax = 3;
+
+        // Up to three characters as the user sees them (an emoji counts as one).
         public static string ClipIcon(string v)
         {
             v = (v ?? "").Trim();
             var si = new StringInfo(v);
-            return si.LengthInTextElements > 2 ? si.SubstringByTextElements(0, 2) : v;
+            return si.LengthInTextElements > IconMax ? si.SubstringByTextElements(0, IconMax) : v;
         }
 
         public string IconLabel()
@@ -860,41 +862,8 @@ namespace RemoteComputerID
         {
             // Draw at the exact size the tray uses so Windows doesn't rescale it.
             int n = Math.Max(16, SystemInformation.SmallIconSize.Width);
-            using (var bmp = new Bitmap(n, n))
+            using (var bmp = DrawIcon(s, n))
             {
-                using (var g = Graphics.FromImage(bmp))
-                using (var bg = new SolidBrush(Color.FromArgb(255, s.BackColor)))
-                using (var fg = new SolidBrush(Color.FromArgb(255, s.ForeColor)))
-                using (var family = IconFamily(s.IconLabel()))
-                using (var path = new GraphicsPath())
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    // Without this GDI+ treats pixel centres as integer coords,
-                    // which shifts everything half a pixel down and right.
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.FillRectangle(bg, 0, 0, n, n);
-                    // Draw the glyphs as a path and centre their actual ink bounds,
-                    // so font padding and ascent/descent don't push them off centre.
-                    path.AddString(s.IconLabel(), family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
-                    var b = path.GetBounds();
-                    if (b.Width <= 0 || b.Height <= 0)
-                    {
-                        path.Reset();
-                        path.AddString("?", family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
-                        b = path.GetBounds();
-                    }
-                    // Shrink two characters (or a wide one) to fit inside the square.
-                    float fit = n * 0.84f;
-                    float k = Math.Min(1f, Math.Min(fit / Math.Max(1f, b.Width), fit / Math.Max(1f, b.Height)));
-                    using (var m = new Matrix())
-                    {
-                        m.Translate(n / 2f, n / 2f);
-                        m.Scale(k, k);
-                        m.Translate(-(b.X + b.Width / 2f), -(b.Y + b.Height / 2f));
-                        path.Transform(m);
-                    }
-                    g.FillPath(fg, path);
-                }
                 IntPtr h = bmp.GetHicon();
                 Icon icon;
                 using (var tmp = Icon.FromHandle(h)) icon = (Icon)tmp.Clone();
@@ -903,6 +872,46 @@ namespace RemoteComputerID
                 if (trayIcon != null) trayIcon.Dispose();
                 trayIcon = icon;
             }
+        }
+
+        internal static Bitmap DrawIcon(Settings s, int n)
+        {
+            var bmp = new Bitmap(n, n);
+            using (var g = Graphics.FromImage(bmp))
+            using (var bg = new SolidBrush(Color.FromArgb(255, s.BackColor)))
+            using (var fg = new SolidBrush(Color.FromArgb(255, s.ForeColor)))
+            using (var family = IconFamily(s.IconLabel()))
+            using (var path = new GraphicsPath())
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                // Without this GDI+ treats pixel centres as integer coords,
+                // which shifts everything half a pixel down and right.
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.FillRectangle(bg, 0, 0, n, n);
+                // Draw the glyphs as a path and centre their actual ink bounds,
+                // so font padding and ascent/descent don't push them off centre.
+                path.AddString(s.IconLabel(), family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
+                var b = path.GetBounds();
+                if (b.Width <= 0 || b.Height <= 0)
+                {
+                    path.Reset();
+                    path.AddString("?", family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
+                    b = path.GetBounds();
+                }
+                // Shrink several characters (or a wide one) to fit inside the square,
+                // using nearly the full width so three characters stay readable.
+                float fitW = n * 0.94f, fitH = n * 0.84f;
+                float k = Math.Min(1f, Math.Min(fitW / Math.Max(1f, b.Width), fitH / Math.Max(1f, b.Height)));
+                using (var m = new Matrix())
+                {
+                    m.Translate(n / 2f, n / 2f);
+                    m.Scale(k, k);
+                    m.Translate(-(b.X + b.Width / 2f), -(b.Y + b.Height / 2f));
+                    path.Transform(m);
+                }
+                g.FillPath(fg, path);
+            }
+            return bmp;
         }
 
         // GDI+ paths don't fall back to other fonts, so pick one that has the characters.
@@ -1012,8 +1021,8 @@ namespace RemoteComputerID
             opacity = new NumericUpDown { Minimum = 10, Maximum = 100, Width = 80 };
             Row(t, "Opacity (%):", opacity);
 
-            iconText = new TextBox { Width = 40, MaxLength = 2, TextAlign = HorizontalAlignment.Center };
-            new ToolTip().SetToolTip(iconText, "Up to 2 characters. Leave blank for the first letter of the computer name.");
+            iconText = new TextBox { Width = 48, MaxLength = Settings.IconMax, TextAlign = HorizontalAlignment.Center };
+            new ToolTip().SetToolTip(iconText, "Up to 3 characters. Leave blank for the first letter of the computer name.");
             Row(t, "Tray icon:", iconText);
 
             allScreens = new CheckBox { Text = "Show on all monitors", AutoSize = true };
