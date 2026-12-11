@@ -1,0 +1,66 @@
+# Builds the Windows exe and the Mac app on GitHub's own machines.
+# - Pull requests: build both, to check they compile.
+# - Pushing a tag like v1.2.3: build both, write SHA256SUMS.txt, attach all three
+#   to that release (creating it if needed) and publish it. The in-app updater
+#   only installs a download that matches SHA256SUMS.txt.
+name: Build and release
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: powershell
+        run: .\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: bin/RemoteComputerID.exe
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: ./mac/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: bin/RemoteComputerID-mac.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum RemoteComputerID.exe RemoteComputerID-mac.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Attach to release and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft
+          fi
+          gh release upload "$TAG" dist/RemoteComputerID.exe dist/RemoteComputerID-mac.zip dist/SHA256SUMS.txt \
+            -R "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest

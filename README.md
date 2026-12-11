@@ -16,6 +16,7 @@ When you're remoted into a handful of near-identical machines, every desktop loo
 - Optional: only show the label during Remote Desktop sessions, or show it on every monitor.
 - Lives in the system tray for settings: text, position, font, colours, opacity.
 - Starts at logon, one instance per logged-in user.
+- Updates itself from this repo's GitHub releases (see [Updates](#updates)).
 - Single 30 KB exe, no installer framework, no runtime to install (uses the .NET Framework built into Windows).
 
 ### Text tokens
@@ -82,6 +83,16 @@ Settings are saved per user to `%APPDATA%\RemoteComputerID\settings.ini` on Wind
 
 To roll out the same look to every user on a machine, set it up once, copy that `settings.ini` next to `install.ps1`, and run `.\install.ps1 -AllUsers`. It becomes the machine-wide default in `%ProgramData%\RemoteComputerID\`, and any user can still override it. On a Mac, put `settings.ini` in the repo root and run `sudo ./mac/install.sh --all-users`; it goes to `/Library/Application Support/RemoteComputerID/`.
 
+## Updates
+
+Choose **Check for updates...** from the tray menu (Windows) or **Check for Updates…** from the menu bar icon (Mac). If a newer release is out, it offers to install it, then restarts itself with your settings kept.
+
+It also checks by itself a minute after starting and then once a day. When it finds an update, Windows shows a notification you can click, and on a Mac the menu bar icon gets a small blue dot. Turn this off with **Check for updates automatically** in Settings (`AutoUpdate=False` in `settings.ini`).
+
+- Updates only ever come from this repo's [releases](https://github.com/SimonHolden/remote-computer-id/releases), and a download is installed only if it matches the SHA-256 checksum in that release's `SHA256SUMS.txt`.
+- If it was installed for all users (Program Files on Windows, `/Applications` via `sudo ./mac/install.sh --all-users` on a Mac), updating asks for administrator permission.
+- Versions before 1.1.1 don't have the updater, so update those once by hand.
+
 ## Building from source
 
 ```powershell
@@ -97,6 +108,8 @@ On a Mac:
 ```
 
 Needs only the Xcode Command Line Tools (`xcode-select --install`). It builds a universal app (Apple silicon and Intel, macOS 12 or later) to `bin/Remote Computer ID.app`, plus `bin/RemoteComputerID-mac.zip` for releases.
+
+Releases are built by GitHub Actions: pushing a tag such as `v1.2.3` builds both apps, writes `SHA256SUMS.txt` and attaches all three to that release. Bump the version in `src/RemoteComputerID.cs` and `mac/Info.plist` first, since the updater compares those with the tag.
 
 ## Limitations
 

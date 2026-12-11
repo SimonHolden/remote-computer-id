@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -13,7 +14,9 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Web.Script.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -26,25 +29,204 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace RemoteComputerID
 {
     static class Program
     {
         [STAThread]
-        static void Main()
+        static int Main(string[] args)
         {
+            // Elevated helper used by the updater when installed in Program Files.
+            // It only ever replaces its own exe.
+            if (args.Length == 3 && args[0] == "--install-update")
+            {
+                if (!string.Equals(Path.GetFullPath(args[2]), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                    return 2;
+                return Updater.InstallFiles(args[1], args[2]) ? 0 : 1;
+            }
+
+            // Restarted by the updater: wait for the old copy to exit and free the mutex.
+            int oldPid;
+            if (args.Length == 2 && args[0] == "--after-update" && int.TryParse(args[1], out oldPid))
+            {
+                try { using (var p = Process.GetProcessById(oldPid)) p.WaitForExit(15000); } catch { }
+            }
+            Updater.CleanUp();
+
             bool created;
             // "Local\" = one instance per logon session (each RDP user gets their own).
             using (var mutex = new Mutex(true, @"Local\RemoteComputerID", out created))
             {
-                if (!created) return;
+                if (!created) return 0;
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayContext());
             }
+            return 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ updates
+    class UpdateInfo
+    {
+        public Version Version;
+        public string Tag, ExeUrl, SumsUrl;
+    }
+
+    // Updates come only from this repo's GitHub releases, and a download is only
+    // installed if it matches the SHA-256 published in the release's SHA256SUMS.txt.
+    static class Updater
+    {
+        public const string Repo = "SimonHolden/remote-computer-id";
+        const string ExeAsset = "RemoteComputerID.exe", SumsAsset = "SHA256SUMS.txt";
+        const string DownloadPrefix = "https://github.com/" + Repo + "/releases/download/";
+
+        static Version Norm(Version v)
+        {
+            return new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
+        }
+
+        public static Version Current { get { return Norm(Assembly.GetExecutingAssembly().GetName().Version); } }
+
+        public static string Display(Version v) { return v.Revision > 0 ? v.ToString(4) : v.ToString(3); }
+
+        static WebClient Client()
+        {
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+            var wc = new WebClient();
+            wc.Headers[HttpRequestHeader.UserAgent] = "RemoteComputerID-Updater";
+            return wc;
+        }
+
+        static string Str(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) ? v as string : null;
+        }
+
+        // Null when there's nothing newer, or the newest release isn't fully published yet.
+        public static UpdateInfo Check()
+        {
+            string json;
+            using (var wc = Client())
+            {
+                wc.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
+                json = wc.DownloadString("https://api.github.com/repos/" + Repo + "/releases/latest");
+            }
+            var root = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+            string tag = Str(root, "tag_name");
+            if (tag == null) throw new Exception("Unexpected reply from GitHub.");
+            Version v;
+            if (!Version.TryParse(tag.TrimStart('v', 'V'), out v)) return null;
+            v = Norm(v);
+            if (v <= Current) return null;
+
+            var u = new UpdateInfo { Version = v, Tag = tag };
+            object assets;
+            if (root.TryGetValue("assets", out assets) && assets is object[])
+            {
+                foreach (var o in (object[])assets)
+                {
+                    var a = o as Dictionary<string, object>;
+                    string name = Str(a, "name"), url = Str(a, "browser_download_url");
+                    if (url == null || !url.StartsWith(DownloadPrefix, StringComparison.Ordinal)) continue;
+                    if (name == ExeAsset) u.ExeUrl = url;
+                    else if (name == SumsAsset) u.SumsUrl = url;
+                }
+            }
+            return u.ExeUrl != null && u.SumsUrl != null ? u : null;
+        }
+
+        // Downloads and verifies the new exe; returns its path in the temp folder.
+        public static string Download(UpdateInfo u)
+        {
+            byte[] exe, sums;
+            using (var wc = Client())
+            {
+                exe = wc.DownloadData(u.ExeUrl);
+                sums = wc.DownloadData(u.SumsUrl);
+            }
+            string expected = null;
+            foreach (var line in Encoding.ASCII.GetString(sums).Split('\n'))
+            {
+                var p = line.Trim().Split(new[] { ' ', '\t', '*' }, StringSplitOptions.RemoveEmptyEntries);
+                if (p.Length == 2 && p[1] == ExeAsset) expected = p[0].ToLowerInvariant();
+            }
+            if (expected == null) throw new Exception("The release has no checksum for " + ExeAsset + ".");
+            string actual;
+            using (var sha = SHA256.Create())
+                actual = BitConverter.ToString(sha.ComputeHash(exe)).Replace("-", "").ToLowerInvariant();
+            if (actual != expected)
+                throw new Exception("The download didn't match its published checksum, so it wasn't installed.");
+            if (exe.Length < 4096 || exe[0] != 'M' || exe[1] != 'Z')
+                throw new Exception("The download isn't a valid program.");
+
+            string path = Path.Combine(Path.GetTempPath(), "RemoteComputerID-" + Display(u.Version) + ".exe");
+            File.WriteAllBytes(path, exe);
+            return path;
+        }
+
+        // Swaps the new exe in. Returns false if it couldn't (e.g. admin permission refused).
+        public static bool Install(string newExe)
+        {
+            string target = Application.ExecutablePath;
+            try { InstallFilesOrThrow(newExe, target); return true; }
+            catch (UnauthorizedAccessException) { }
+
+            // Installed for all users in Program Files: ask Windows for admin rights.
+            var psi = new ProcessStartInfo(target, "--install-update \"" + newExe + "\" \"" + target + "\"")
+            {
+                Verb = "runas",
+                UseShellExecute = true
+            };
+            try
+            {
+                using (var p = Process.Start(psi))
+                {
+                    p.WaitForExit();
+                    return p.ExitCode == 0;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception) { return false; } // UAC prompt declined
+        }
+
+        public static bool InstallFiles(string src, string target)
+        {
+            try { InstallFilesOrThrow(src, target); return true; } catch { return false; }
+        }
+
+        static void InstallFilesOrThrow(string src, string target)
+        {
+            // A running exe can't be overwritten, but it can be renamed out of the way.
+            string old = target + ".old";
+            if (File.Exists(old))
+            {
+                try { File.Delete(old); }
+                catch { old = target + "." + DateTime.Now.Ticks + ".old"; }
+            }
+            File.Move(target, old);
+            try { File.Copy(src, target); }
+            catch { File.Move(old, target); throw; }
+        }
+
+        // Removes the old copy left behind by the last update.
+        public static void CleanUp()
+        {
+            try
+            {
+                string exe = Application.ExecutablePath;
+                foreach (var f in Directory.GetFiles(Path.GetDirectoryName(exe), Path.GetFileName(exe) + ".*old"))
+                    try { File.Delete(f); } catch { }
+            }
+            catch { }
+        }
+
+        public static void Restart()
+        {
+            Process.Start(Application.ExecutablePath, "--after-update " + Process.GetCurrentProcess().Id);
         }
     }
 
@@ -64,6 +246,7 @@ namespace RemoteComputerID
         public bool OnlyInRemote = false;
         public bool AllScreens = true;
         public bool Visible = true;
+        public bool AutoUpdate = true;
 
         public static readonly string[] Positions =
             { "TopLeft", "TopCenter", "TopRight", "BottomLeft", "BottomCenter", "BottomRight" };
@@ -110,6 +293,7 @@ namespace RemoteComputerID
                         case "onlyinremote": s.OnlyInRemote = ParseBool(v); break;
                         case "allscreens": s.AllScreens = ParseBool(v); break;
                         case "visible": s.Visible = ParseBool(v); break;
+                        case "autoupdate": s.AutoUpdate = ParseBool(v); break;
                     }
                 }
                 catch { /* ignore bad values, keep default */ }
@@ -144,6 +328,7 @@ namespace RemoteComputerID
             sb.AppendLine("OnlyInRemote=" + OnlyInRemote);
             sb.AppendLine("AllScreens=" + AllScreens);
             sb.AppendLine("Visible=" + Visible);
+            sb.AppendLine("AutoUpdate=" + AutoUpdate);
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(UserPath));
@@ -437,11 +622,16 @@ namespace RemoteComputerID
         readonly ContextMenuStrip menu;
         readonly List<Overlay> overlays = new List<Overlay>();
         readonly System.Windows.Forms.Timer timer;
-        readonly ToolStripMenuItem miShow, miAllScreens, miStartup;
+        readonly ToolStripMenuItem miShow, miAllScreens, miStartup, miUpdate;
+        readonly System.Windows.Forms.Timer updateTimer;
+        readonly Control invoker; // marshals background update work back to the UI thread
         SettingsForm settingsForm;
         Icon trayIcon;
         volatile bool dirty;
         int ticks;
+        UpdateInfo available;
+        string notifiedTag;
+        bool updating;
 
         public TrayContext()
         {
@@ -454,12 +644,24 @@ namespace RemoteComputerID
             var miSettings = new ToolStripMenuItem("Settings...", null, delegate { ShowSettings(); });
             miSettings.Font = new Font(miSettings.Font, FontStyle.Bold);
             miStartup = new ToolStripMenuItem("Start with Windows", null, delegate { Startup.Set(!Startup.IsEnabled()); });
+            miUpdate = new ToolStripMenuItem("Check for updates...", null, delegate { UpdateClicked(); });
             var miExit = new ToolStripMenuItem("Exit", null, delegate { Quit(); });
-            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miExit });
-            menu.Opening += delegate { miShow.Checked = s.Visible; miAllScreens.Checked = s.AllScreens; miStartup.Checked = Startup.IsEnabled(); };
+            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miUpdate, miExit });
+            menu.Opening += delegate
+            {
+                miShow.Checked = s.Visible;
+                miAllScreens.Checked = s.AllScreens;
+                miStartup.Checked = Startup.IsEnabled();
+                miUpdate.Text = available != null ? "Install update (" + available.Tag + ")..." : "Check for updates...";
+                miUpdate.Enabled = !updating;
+            };
+
+            invoker = new Control();
+            invoker.CreateControl();
 
             tray = new NotifyIcon { ContextMenuStrip = menu, Text = Clip("Remote Computer ID: " + Environment.MachineName, 63) };
             tray.DoubleClick += delegate { ShowSettings(); };
+            tray.BalloonTipClicked += delegate { if (available != null) PromptInstall(available); };
             UpdateIcon();
             tray.Visible = true;
 
@@ -471,7 +673,105 @@ namespace RemoteComputerID
             timer.Tick += OnTick;
             timer.Start();
 
+            // First automatic update check a minute after start, then daily.
+            updateTimer = new System.Windows.Forms.Timer { Interval = 60 * 1000 };
+            updateTimer.Tick += delegate
+            {
+                updateTimer.Interval = 24 * 60 * 60 * 1000;
+                if (s.AutoUpdate) CheckForUpdates(false);
+            };
+            updateTimer.Start();
+
             Rebuild();
+        }
+
+        // ---- updates
+        void OnUi(MethodInvoker work)
+        {
+            try { invoker.BeginInvoke(work); } catch (InvalidOperationException) { } // shutting down
+        }
+
+        static DialogResult Ask(string text, MessageBoxButtons buttons, MessageBoxIcon icon)
+        {
+            // A hidden topmost owner so the message isn't buried behind other windows.
+            using (var owner = new Form { TopMost = true, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+                                          Location = new Point(-32000, -32000), Size = new Size(1, 1), FormBorderStyle = FormBorderStyle.None })
+            {
+                owner.Show();
+                owner.Activate();
+                return MessageBox.Show(owner, text, "Remote Computer ID", buttons, icon);
+            }
+        }
+
+        void UpdateClicked()
+        {
+            if (available != null) PromptInstall(available);
+            else CheckForUpdates(true);
+        }
+
+        void CheckForUpdates(bool manual)
+        {
+            if (updating) return;
+            updating = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                UpdateInfo u = null;
+                Exception err = null;
+                try { u = Updater.Check(); } catch (Exception ex) { err = ex; }
+                OnUi(delegate
+                {
+                    updating = false;
+                    if (err != null)
+                    {
+                        if (manual) Ask("Couldn't check for updates:\n" + err.Message, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    if (u == null)
+                    {
+                        if (manual) Ask("You're up to date (version " + Updater.Display(Updater.Current) + ").", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    available = u;
+                    if (manual) PromptInstall(u);
+                    else if (notifiedTag != u.Tag)
+                    {
+                        notifiedTag = u.Tag;
+                        tray.ShowBalloonTip(15000, "Update available",
+                            "Remote Computer ID " + u.Tag + " is available. Click here to install it.", ToolTipIcon.Info);
+                    }
+                });
+            });
+        }
+
+        void PromptInstall(UpdateInfo u)
+        {
+            if (updating) return;
+            var answer = Ask("Remote Computer ID " + u.Tag + " is available (you have " + Updater.Display(Updater.Current) + ").\n\n" +
+                             "Install it now? The app will restart, and your settings are kept.",
+                             MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+
+            updating = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = false;
+                Exception err = null;
+                try { ok = Updater.Install(Updater.Download(u)); } catch (Exception ex) { err = ex; }
+                OnUi(delegate
+                {
+                    updating = false;
+                    if (err != null)
+                        Ask("The update failed:\n" + err.Message, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    else if (!ok)
+                        Ask("The update wasn't installed. Remote Computer ID is installed for all users, so it needs administrator permission to update.",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    else
+                    {
+                        Updater.Restart();
+                        Quit();
+                    }
+                });
+            });
         }
 
         static string Clip(string v, int n) { return v.Length <= n ? v : v.Substring(0, n); }
@@ -578,6 +878,7 @@ namespace RemoteComputerID
         void Quit()
         {
             timer.Stop();
+            updateTimer.Stop();
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             if (settingsForm != null) settingsForm.Close();
@@ -598,7 +899,7 @@ namespace RemoteComputerID
         readonly ComboBox pos;
         readonly Button fontBtn, fgBtn, bgBtn;
         readonly NumericUpDown opacity, margin;
-        readonly CheckBox clickThrough, onlyRemote, allScreens;
+        readonly CheckBox clickThrough, onlyRemote, allScreens, autoUpdate;
         string fontName; float fontSize; bool bold;
         Color fg, bg;
 
@@ -669,6 +970,8 @@ namespace RemoteComputerID
             Row(t, "", clickThrough);
             onlyRemote = new CheckBox { Text = "Only show during Remote Desktop sessions", AutoSize = true };
             Row(t, "", onlyRemote);
+            autoUpdate = new CheckBox { Text = "Check for updates automatically", AutoSize = true };
+            Row(t, "", autoUpdate);
 
             var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
             var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
@@ -706,6 +1009,7 @@ namespace RemoteComputerID
             allScreens.Checked = s.AllScreens;
             clickThrough.Checked = s.ClickThrough;
             onlyRemote.Checked = s.OnlyInRemote;
+            autoUpdate.Checked = s.AutoUpdate;
             UpdateButtons();
         }
 
@@ -734,6 +1038,7 @@ namespace RemoteComputerID
             n.AllScreens = allScreens.Checked;
             n.ClickThrough = clickThrough.Checked;
             n.OnlyInRemote = onlyRemote.Checked;
+            n.AutoUpdate = autoUpdate.Checked;
             n.Visible = true;
             return n;
         }
