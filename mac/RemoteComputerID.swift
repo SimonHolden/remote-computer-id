@@ -705,6 +705,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         miLogin = addItem("Open at Login", #selector(toggleLogin))
         menu.addItem(.separator())
         miUpdate = addItem("Check for Updates…", #selector(updateClicked))
+        menu.addItem(withTitle: "Version \(Updater.current)", action: nil, keyEquivalent: "").isEnabled = false
         addItem("Quit \(kAppName)", #selector(quit), key: "q")
         menu.delegate = self
 

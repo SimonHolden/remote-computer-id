@@ -665,7 +665,8 @@ namespace RemoteComputerID
             miStartup = new ToolStripMenuItem("Start with Windows", null, delegate { Startup.Set(!Startup.IsEnabled()); });
             miUpdate = new ToolStripMenuItem("Check for updates...", null, delegate { UpdateClicked(); });
             var miExit = new ToolStripMenuItem("Exit", null, delegate { Quit(); });
-            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miUpdate, miExit });
+            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miUpdate,
+                new ToolStripMenuItem("Version " + Updater.Display(Updater.Current)) { Enabled = false }, miExit });
             menu.Opening += delegate
             {
                 miShow.Checked = s.Visible;
