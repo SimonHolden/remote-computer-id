@@ -4,6 +4,7 @@
 
 import Cocoa
 import CoreText
+import CryptoKit
 import SystemConfiguration
 
 let kAppName = "Remote Computer ID"
@@ -44,6 +45,7 @@ struct Settings {
     var onlyInRemote = false
     var allScreens = true
     var visible = true
+    var autoUpdate = true
 
     static let positions = ["TopLeft", "TopCenter", "TopRight", "BottomLeft", "BottomCenter", "BottomRight"]
     static let positionNames = ["Top left", "Top centre", "Top right", "Bottom left", "Bottom centre", "Bottom right"]
@@ -81,6 +83,7 @@ struct Settings {
             case "onlyinremote": s.onlyInRemote = parseBool(v)
             case "allscreens": s.allScreens = parseBool(v)
             case "visible": s.visible = parseBool(v)
+            case "autoupdate": s.autoUpdate = parseBool(v)
             default: break
             }
         }
@@ -95,7 +98,7 @@ struct Settings {
         func b(_ x: Bool) -> String { x ? "True" : "False" }
         let lines = [
             "; Remote Computer ID settings. Use \\n for a new line in Text.",
-            "; Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%",
+            "; Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {TAILSCALE} {OS} {SESSION} {SCREEN} {SCREENS} and %ENV_VARS%",
             "Text=" + text.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "\\n"),
             "Position=" + position,
             "Margin=\(margin)",
@@ -109,6 +112,7 @@ struct Settings {
             "OnlyInRemote=" + b(onlyInRemote),
             "AllScreens=" + b(allScreens),
             "Visible=" + b(visible),
+            "AutoUpdate=" + b(autoUpdate),
         ]
         do {
             try FileManager.default.createDirectory(at: Settings.userURL.deletingLastPathComponent(),
@@ -158,7 +162,17 @@ enum Tokens {
         replace(screenRx, in: text) { m, _ in m.range(at: 1).location != NSNotFound ? "\(count)" : "\(number)" }
     }
 
+    // A line that only held tokens which came out empty (such as {TAILSCALE}
+    // while Tailscale is off) is dropped rather than left as a gap.
     static func expand(_ text: String) -> String {
+        text.components(separatedBy: "\n").compactMap { line -> String? in
+            let out = expandLine(line)
+            let blank = { (s: String) in s.trimmingCharacters(in: .whitespaces).isEmpty }
+            return blank(out) && !blank(line) ? nil : out
+        }.joined(separator: "\n")
+    }
+
+    private static func expandLine(_ text: String) -> String {
         let env = ProcessInfo.processInfo.environment
         let t = replace(envRx, in: text) { m, ns in
             let name = ns.substring(with: m.range(at: 1))
@@ -171,6 +185,7 @@ enum Tokens {
             case "USERNAME": return NSUserName()
             case "DOMAIN": return domain
             case "IP": return ips()
+            case "TAILSCALE": return tailscaleIP()
             case "OS": return osName
             case "SESSION": return isRemote() ? "Remote" : "Console"
             default: return ns.substring(with: m.range)
@@ -248,6 +263,28 @@ enum Tokens {
         return all.isEmpty ? "no IP" : all.joined(separator: ", ")
     }
 
+    // Tailscale's IPv4 address: 100.64.0.0/10 on a VPN tunnel (utun) interface.
+    // Checking only tunnels avoids mobile carriers that use the same range.
+    // Empty when Tailscale isn't connected.
+    static func tailscaleIP() -> String {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return "" }
+        defer { freeifaddrs(head) }
+        var p = head
+        while let ifa = p {
+            p = ifa.pointee.ifa_next
+            let flags = Int32(ifa.pointee.ifa_flags)
+            guard let sa = ifa.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+                  flags & IFF_UP != 0, flags & IFF_RUNNING != 0,
+                  String(cString: ifa.pointee.ifa_name).hasPrefix("utun") else { continue }
+            let a = UInt32(bigEndian: sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr })
+            if a >> 22 == (100 << 2 | 1) { // 100.64.0.0/10
+                return "\(a >> 24).\(a >> 16 & 0xFF).\(a >> 8 & 0xFF).\(a & 0xFF)"
+            }
+        }
+        return ""
+    }
+
     // "Remote" while someone is connected with Screen Sharing / Apple Remote
     // Desktop (launchd only runs screensharingd during a session), or when this
     // login session is not the one on the physical console.
@@ -298,6 +335,149 @@ enum LoginItem {
         ]
         try FileManager.default.createDirectory(at: userPlist.deletingLastPathComponent(), withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: userPlist)
+    }
+}
+
+// ------------------------------------------------------------------ updates
+// Updates come only from this repo's GitHub releases, and a download is only
+// installed if it matches the SHA-256 published in the release's SHA256SUMS.txt.
+struct UpdateError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+struct UpdateInfo {
+    let tag: String
+    let zipURL: URL
+    let sumsURL: URL
+}
+
+enum Updater {
+    static let repo = "SimonHolden/remote-computer-id"
+    static let zipAsset = "RemoteComputerID-mac.zip"
+    static let sumsAsset = "SHA256SUMS.txt"
+    static let downloadPrefix = "https://github.com/\(repo)/releases/download/"
+
+    static var current: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    // "v1.2.3" -> [1, 2, 3, 0]
+    static func parse(_ v: String) -> [Int] {
+        let s = v.hasPrefix("v") || v.hasPrefix("V") ? String(v.dropFirst()) : v
+        var parts = s.split(separator: ".").map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
+        while parts.count < 4 { parts.append(0) }
+        return parts
+    }
+
+    static func request(_ url: URL) -> URLRequest {
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        r.setValue("RemoteComputerID-Updater", forHTTPHeaderField: "User-Agent")
+        return r
+    }
+
+    static func fetch(_ url: URL) async throws -> Data {
+        let (data, resp) = try await URLSession.shared.data(for: request(url))
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            throw UpdateError("GitHub replied with an error (\((resp as? HTTPURLResponse)?.statusCode ?? 0)).")
+        }
+        return data
+    }
+
+    // nil when there's nothing newer, or the newest release isn't fully published yet.
+    static func check() async throws -> UpdateInfo? {
+        var r = request(URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!)
+        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, resp) = try await URLSession.shared.data(for: r)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200,
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tag = root["tag_name"] as? String else { throw UpdateError("Unexpected reply from GitHub.") }
+        guard parse(current).lexicographicallyPrecedes(parse(tag)) else { return nil }
+
+        var zip: URL?, sums: URL?
+        for a in root["assets"] as? [[String: Any]] ?? [] {
+            guard let name = a["name"] as? String, let s = a["browser_download_url"] as? String,
+                  s.hasPrefix(downloadPrefix), let u = URL(string: s) else { continue }
+            if name == zipAsset { zip = u } else if name == sumsAsset { sums = u }
+        }
+        guard let zip, let sums else { return nil }
+        return UpdateInfo(tag: tag, zipURL: zip, sumsURL: sums)
+    }
+
+    // Downloads, verifies and swaps in the new app. Returns the installed app's URL.
+    static func install(_ u: UpdateInfo) async throws -> URL {
+        let target = Bundle.main.bundleURL
+        if target.path.contains("/AppTranslocation/") {
+            throw UpdateError("macOS is running \(kAppName) from a temporary location. Drag it into your Applications folder, open it from there and try again.")
+        }
+
+        let zipData = try await fetch(u.zipURL)
+        let sumsData = try await fetch(u.sumsURL)
+        let expected = String(decoding: sumsData, as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .compactMap { line -> String? in
+                let p = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "*" })
+                return p.count == 2 && p[1] == zipAsset ? p[0].lowercased() : nil
+            }.first
+        guard let expected else { throw UpdateError("The release has no checksum for \(zipAsset).") }
+        let actual = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+        guard actual == expected else {
+            throw UpdateError("The download didn't match its published checksum, so it wasn't installed.")
+        }
+
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("RemoteComputerID-update-\(UUID().uuidString)")
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        let zipFile = work.appendingPathComponent(zipAsset)
+        try zipData.write(to: zipFile)
+        let unpacked = work.appendingPathComponent("unpacked")
+        try run("/usr/bin/ditto", ["-x", "-k", zipFile.path, unpacked.path])
+        guard let newApp = try fm.contentsOfDirectory(at: unpacked, includingPropertiesForKeys: nil)
+                .first(where: { $0.pathExtension == "app" }) else {
+            throw UpdateError("The download didn't contain the app.")
+        }
+        try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path])
+
+        do {
+            _ = try fm.replaceItemAt(target, withItemAt: newApp)
+        } catch {
+            // Installed for all users (owned by root): ask for an administrator password.
+            try await replaceAsAdmin(target: target, with: newApp)
+        }
+        try? fm.removeItem(at: work)
+        return target
+    }
+
+    @MainActor
+    static func replaceAsAdmin(target: URL, with newApp: URL) throws {
+        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let cmd = "/bin/rm -rf \(q(target.path)) && /usr/bin/ditto \(q(newApp.path)) \(q(target.path))"
+        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        var err: NSDictionary?
+        NSAppleScript(source: "do shell script \"\(escaped)\" with administrator privileges")?.executeAndReturnError(&err)
+        if let err {
+            throw UpdateError(err[NSAppleScript.errorMessage] as? String ?? "Administrator permission is needed to update.")
+        }
+    }
+
+    static func run(_ tool: String, _ args: [String]) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        try p.run()
+        p.waitUntilExit()
+        if p.terminationStatus != 0 {
+            throw UpdateError("\(URL(fileURLWithPath: tool).lastPathComponent) failed (\(p.terminationStatus)).")
+        }
+    }
+
+    // Opens the new copy through Launch Services (so it outlives this process even
+    // when launchd started us), then quits. The new copy waits for our lock.
+    @MainActor
+    static func relaunch(_ app: URL) {
+        try? run("/usr/bin/open", ["-n", app.path, "--args", "--after-update"])
+        NSApp.terminate(nil)
     }
 }
 
@@ -466,9 +646,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var s = Settings.load()
     var statusItem: NSStatusItem!
     let menu = NSMenu()
-    var miShow: NSMenuItem!, miAll: NSMenuItem!, miLogin: NSMenuItem!
+    var miShow: NSMenuItem!, miAll: NSMenuItem!, miLogin: NSMenuItem!, miUpdate: NSMenuItem!
     var overlays: [Overlay] = []
     var timer: Timer?
+    var updateTimer: Timer?
+    var available: UpdateInfo?
+    var updating = false
     var ticks = 0
     var remote = false
     var settingsWC: SettingsWindowController?
@@ -484,6 +667,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem("Settings…", #selector(openSettings), key: ",")
         miLogin = addItem("Open at Login", #selector(toggleLogin))
         menu.addItem(.separator())
+        miUpdate = addItem("Check for Updates…", #selector(updateClicked))
         addItem("Quit \(kAppName)", #selector(quit), key: "q")
         menu.delegate = self
 
@@ -506,6 +690,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let t = Timer(timeInterval: 2, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
         RunLoop.main.add(t, forMode: .common)
         timer = t
+
+        // First automatic update check a minute after start, then daily.
+        let ut = Timer(timeInterval: 24 * 3600, target: self, selector: #selector(autoCheck), userInfo: nil, repeats: true)
+        ut.fireDate = Date().addingTimeInterval(60)
+        RunLoop.main.add(ut, forMode: .common)
+        updateTimer = ut
 
         remote = Tokens.isRemote()
         rebuild()
@@ -531,6 +721,63 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         miLogin.state = LoginItem.isEnabled ? .on : .off
         miLogin.isEnabled = !LoginItem.isAllUsers
         miLogin.toolTip = LoginItem.isAllUsers ? "Set for all users by install.sh" : nil
+        miUpdate.title = available.map { "Install Update (\($0.tag))…" } ?? "Check for Updates…"
+        miUpdate.isEnabled = !updating
+    }
+
+    // ---- updates
+    @objc func autoCheck() { if s.autoUpdate { checkForUpdates(manual: false) } }
+
+    @objc func updateClicked() {
+        if let a = available { promptInstall(a) } else { checkForUpdates(manual: true) }
+    }
+
+    func alert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        activate()
+        a.runModal()
+    }
+
+    func checkForUpdates(manual: Bool) {
+        guard !updating else { return }
+        updating = true
+        Task { @MainActor in
+            defer { updating = false }
+            do {
+                if let u = try await Updater.check() {
+                    let isNew = available?.tag != u.tag
+                    available = u
+                    if isNew { updateIcon() } // adds a dot to the menu bar icon
+                    if manual { promptInstall(u) }
+                } else if manual {
+                    alert("You're up to date", "\(kAppName) \(Updater.current) is the latest version.")
+                }
+            } catch {
+                if manual { alert("Couldn't check for updates", error.localizedDescription) }
+            }
+        }
+    }
+
+    func promptInstall(_ u: UpdateInfo) {
+        let a = NSAlert()
+        a.messageText = "Update to \(u.tag)?"
+        a.informativeText = "You have \(Updater.current). \(kAppName) will restart to finish updating, and your settings are kept."
+        a.addButton(withTitle: "Update")
+        a.addButton(withTitle: "Not Now")
+        activate()
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        updating = true
+        Task { @MainActor in
+            do {
+                let app = try await Updater.install(u)
+                Updater.relaunch(app)
+            } catch {
+                updating = false
+                alert("The update failed", error.localizedDescription)
+            }
+        }
     }
 
     @objc func toggleShow() { s.visible.toggle(); s.save(); rebuild() }
@@ -620,16 +867,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let bg = s.backColor.withAlphaComponent(1), fg = s.foreColor.withAlphaComponent(1)
         let name = Tokens.computerName
         let letter = name.isEmpty ? "?" : String(name.prefix(1)).uppercased()
+        let badge = available != nil
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             let box = rect.insetBy(dx: 1, dy: 1)
             bg.setFill()
             NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5).fill()
             Draw.centred(letter, font: NSFont.systemFont(ofSize: 11.5, weight: .bold), in: box, color: fg)
+            if badge { // update available: small dot in the top-right corner
+                let dot = NSRect(x: rect.maxX - 7, y: rect.maxY - 7, width: 7, height: 7)
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: dot).fill()
+                NSColor.systemBlue.setFill()
+                NSBezierPath(ovalIn: dot.insetBy(dx: 1, dy: 1)).fill()
+            }
             return true
         }
         img.isTemplate = false
         img.accessibilityDescription = kAppName
         statusItem.button?.image = img
+        statusItem.button?.toolTip = "\(kAppName): \(name)" + (available.map { "\nUpdate available: \($0.tag)" } ?? "")
     }
 }
 
@@ -653,6 +909,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let allScreens = NSButton(checkboxWithTitle: "Show on all displays", target: nil, action: nil)
     private let clickThrough = NSButton(checkboxWithTitle: "Click-through (mouse passes through the overlay)", target: nil, action: nil)
     private let onlyRemote = NSButton(checkboxWithTitle: "Only show during Screen Sharing sessions", target: nil, action: nil)
+    private let autoUpdate = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
     private var fontName = "System", fontSize: CGFloat = 16, bold = true
 
     init(settings: Settings, onApply: @escaping @MainActor (Settings) -> Void, onClose: @escaping @MainActor () -> Void) {
@@ -692,7 +949,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         textScroll.heightAnchor.constraint(equalToConstant: 90).isActive = true
 
         let hint = NSTextField(wrappingLabelWithString:
-            "Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USER% also work.")
+            "Tokens: {COMPUTERNAME} {HOSTNAME} {USERNAME} {DOMAIN} {IP} {TAILSCALE} {OS} {SESSION} {SCREEN} {SCREENS}\nEnvironment variables such as %USER% also work.")
         hint.textColor = .secondaryLabelColor
         hint.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         hint.preferredMaxLayoutWidth = 360
@@ -741,6 +998,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             [empty, allScreens],
             [empty, clickThrough],
             [empty, onlyRemote],
+            [empty, autoUpdate],
         ])
         grid.rowSpacing = 10
         grid.columnSpacing = 10
@@ -787,6 +1045,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         allScreens.state = s.allScreens ? .on : .off
         clickThrough.state = s.clickThrough ? .on : .off
         onlyRemote.state = s.onlyInRemote ? .on : .off
+        autoUpdate.state = s.autoUpdate ? .on : .off
         updateFontButton()
     }
 
@@ -802,6 +1061,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         n.allScreens = allScreens.state == .on
         n.clickThrough = clickThrough.state == .on
         n.onlyInRemote = onlyRemote.state == .on
+        n.autoUpdate = autoUpdate.state == .on
         n.visible = true
         return n
     }
@@ -871,7 +1131,15 @@ if let i = args.firstIndex(of: "--render-icon"), i + 1 < args.count {
 
 // One instance per user: hold a lock in the per-user temp folder.
 let lockFD = open(NSTemporaryDirectory() + "RemoteComputerID.lock", O_CREAT | O_RDWR, 0o600)
-if lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0 { exit(0) }
+var haveLock = lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) == 0
+// Relaunched by the updater: give the old copy up to 15 s to quit and free the lock.
+if !haveLock && lockFD >= 0 && args.contains("--after-update") {
+    for _ in 0..<150 where !haveLock {
+        usleep(100_000)
+        haveLock = flock(lockFD, LOCK_EX | LOCK_NB) == 0
+    }
+}
+if !haveLock { exit(0) }
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
