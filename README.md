@@ -14,7 +14,7 @@ When you're remoted into a handful of near-identical machines, every desktop loo
 - Click-through by default, so the label never gets in the way of the mouse.
 - Keeps itself on top, and repositions when you connect over Remote Desktop or change resolution.
 - Optional: only show the label during Remote Desktop sessions, or show it on every monitor.
-- Lives in the system tray for settings: text, position, font, colours, opacity.
+- Lives in the system tray for settings: text, position, font, colours, opacity, and the character(s) in the tray icon.
 - Starts at logon, one instance per logged-in user.
 - Updates itself from this repo's GitHub releases (see [Updates](#updates)).
 - Single 30 KB exe, no installer framework, no runtime to install (uses the .NET Framework built into Windows).
@@ -82,6 +82,10 @@ On Windows, double-click the tray icon, or right-click it and choose **Settings.
 Settings are saved per user to `%APPDATA%\RemoteComputerID\settings.ini` on Windows and `~/Library/Application Support/RemoteComputerID/settings.ini` on a Mac. It's the same format on both, so one file can be copied between them (a Windows font the Mac doesn't have falls back to the system font).
 
 To roll out the same look to every user on a machine, set it up once, copy that `settings.ini` next to `install.ps1`, and run `.\install.ps1 -AllUsers`. It becomes the machine-wide default in `%ProgramData%\RemoteComputerID\`, and any user can still override it. On a Mac, put `settings.ini` in the repo root and run `sudo ./mac/install.sh --all-users`; it goes to `/Library/Application Support/RemoteComputerID/`.
+
+### Tray and menu bar icon
+
+The icon is a small square in your label colours with the first letter of the computer name. To show something else, such as a number or initials that tell similar machines apart, type up to two characters in **Tray icon** (Windows) or **Menu bar icon** (Mac) in Settings, or set `IconText=` in `settings.ini`. Leave it blank for the first letter. Two characters are drawn a little smaller so they fit. An emoji shows in colour on a Mac, but as a plain outline in the text colour on Windows.
 
 ## Updates
 

@@ -29,8 +29,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace RemoteComputerID
 {
@@ -247,6 +247,7 @@ namespace RemoteComputerID
         public bool AllScreens = true;
         public bool Visible = true;
         public bool AutoUpdate = true;
+        public string IconText = ""; // tray icon; blank = first letter of the computer name
 
         public static readonly string[] Positions =
             { "TopLeft", "TopCenter", "TopRight", "BottomLeft", "BottomCenter", "BottomRight" };
@@ -294,11 +295,28 @@ namespace RemoteComputerID
                         case "allscreens": s.AllScreens = ParseBool(v); break;
                         case "visible": s.Visible = ParseBool(v); break;
                         case "autoupdate": s.AutoUpdate = ParseBool(v); break;
+                        case "icontext": s.IconText = ClipIcon(v); break;
                     }
                 }
                 catch { /* ignore bad values, keep default */ }
             }
             return s;
+        }
+
+        // Up to two characters as the user sees them (an emoji counts as one).
+        public static string ClipIcon(string v)
+        {
+            v = (v ?? "").Trim();
+            var si = new StringInfo(v);
+            return si.LengthInTextElements > 2 ? si.SubstringByTextElements(0, 2) : v;
+        }
+
+        public string IconLabel()
+        {
+            string t = ClipIcon(IconText);
+            if (t.Length > 0) return t;
+            string name = Environment.MachineName;
+            return name.Length > 0 ? name.Substring(0, 1).ToUpperInvariant() : "?";
         }
 
         static bool ParseBool(string v)
@@ -329,6 +347,7 @@ namespace RemoteComputerID
             sb.AppendLine("AllScreens=" + AllScreens);
             sb.AppendLine("Visible=" + Visible);
             sb.AppendLine("AutoUpdate=" + AutoUpdate);
+            sb.AppendLine("IconText=" + IconText);
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(UserPath));
@@ -646,7 +665,8 @@ namespace RemoteComputerID
             miStartup = new ToolStripMenuItem("Start with Windows", null, delegate { Startup.Set(!Startup.IsEnabled()); });
             miUpdate = new ToolStripMenuItem("Check for updates...", null, delegate { UpdateClicked(); });
             var miExit = new ToolStripMenuItem("Exit", null, delegate { Quit(); });
-            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miUpdate, miExit });
+            menu.Items.AddRange(new ToolStripItem[] { miHeader, new ToolStripSeparator(), miShow, miAllScreens, miSettings, miStartup, new ToolStripSeparator(), miUpdate,
+                new ToolStripMenuItem("Version " + Updater.Display(Updater.Current)) { Enabled = false }, miExit });
             menu.Opening += delegate
             {
                 miShow.Checked = s.Visible;
@@ -845,7 +865,7 @@ namespace RemoteComputerID
                 using (var g = Graphics.FromImage(bmp))
                 using (var bg = new SolidBrush(Color.FromArgb(255, s.BackColor)))
                 using (var fg = new SolidBrush(Color.FromArgb(255, s.ForeColor)))
-                using (var family = new FontFamily("Segoe UI"))
+                using (var family = IconFamily(s.IconLabel()))
                 using (var path = new GraphicsPath())
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -853,14 +873,24 @@ namespace RemoteComputerID
                     // which shifts everything half a pixel down and right.
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     g.FillRectangle(bg, 0, 0, n, n);
-                    string letter = Environment.MachineName.Length > 0 ? Environment.MachineName.Substring(0, 1).ToUpperInvariant() : "?";
-                    // Draw the glyph as a path and centre its actual ink bounds,
-                    // so font padding and ascent/descent don't push it off centre.
-                    path.AddString(letter, family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
+                    // Draw the glyphs as a path and centre their actual ink bounds,
+                    // so font padding and ascent/descent don't push them off centre.
+                    path.AddString(s.IconLabel(), family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
                     var b = path.GetBounds();
+                    if (b.Width <= 0 || b.Height <= 0)
+                    {
+                        path.Reset();
+                        path.AddString("?", family, (int)FontStyle.Bold, n * 0.69f, PointF.Empty, StringFormat.GenericTypographic);
+                        b = path.GetBounds();
+                    }
+                    // Shrink two characters (or a wide one) to fit inside the square.
+                    float fit = n * 0.84f;
+                    float k = Math.Min(1f, Math.Min(fit / Math.Max(1f, b.Width), fit / Math.Max(1f, b.Height)));
                     using (var m = new Matrix())
                     {
-                        m.Translate(n / 2f - (b.X + b.Width / 2f), n / 2f - (b.Y + b.Height / 2f));
+                        m.Translate(n / 2f, n / 2f);
+                        m.Scale(k, k);
+                        m.Translate(-(b.X + b.Width / 2f), -(b.Y + b.Height / 2f));
                         path.Transform(m);
                     }
                     g.FillPath(fg, path);
@@ -873,6 +903,18 @@ namespace RemoteComputerID
                 if (trayIcon != null) trayIcon.Dispose();
                 trayIcon = icon;
             }
+        }
+
+        // GDI+ paths don't fall back to other fonts, so pick one that has the characters.
+        static FontFamily IconFamily(string text)
+        {
+            string name = "Segoe UI";
+            foreach (char c in text)
+            {
+                if (char.IsSurrogate(c)) { name = "Segoe UI Emoji"; break; }
+                if (c >= 0x2000) name = "Segoe UI Symbol";
+            }
+            try { return new FontFamily(name); } catch (ArgumentException) { return new FontFamily("Segoe UI"); }
         }
 
         void Quit()
@@ -900,6 +942,7 @@ namespace RemoteComputerID
         readonly Button fontBtn, fgBtn, bgBtn;
         readonly NumericUpDown opacity, margin;
         readonly CheckBox clickThrough, onlyRemote, allScreens, autoUpdate;
+        readonly TextBox iconText;
         string fontName; float fontSize; bool bold;
         Color fg, bg;
 
@@ -964,6 +1007,16 @@ namespace RemoteComputerID
             opacity = new NumericUpDown { Minimum = 10, Maximum = 100, Width = 80 };
             Row(t, "Opacity (%):", opacity);
 
+            iconText = new TextBox { Width = 40, TextAlign = HorizontalAlignment.Center };
+            var iconRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            iconRow.Controls.Add(iconText);
+            iconRow.Controls.Add(new Label
+            {
+                AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(6, 6, 3, 3),
+                Text = "Up to 2 characters. Blank uses the first letter of the computer name."
+            });
+            Row(t, "Tray icon:", iconRow);
+
             allScreens = new CheckBox { Text = "Show on all monitors", AutoSize = true };
             Row(t, "", allScreens);
             clickThrough = new CheckBox { Text = "Click-through (mouse passes through the overlay)", AutoSize = true };
@@ -1010,6 +1063,7 @@ namespace RemoteComputerID
             clickThrough.Checked = s.ClickThrough;
             onlyRemote.Checked = s.OnlyInRemote;
             autoUpdate.Checked = s.AutoUpdate;
+            iconText.Text = s.IconText;
             UpdateButtons();
         }
 
@@ -1039,6 +1093,7 @@ namespace RemoteComputerID
             n.ClickThrough = clickThrough.Checked;
             n.OnlyInRemote = onlyRemote.Checked;
             n.AutoUpdate = autoUpdate.Checked;
+            n.IconText = Settings.ClipIcon(iconText.Text);
             n.Visible = true;
             return n;
         }
