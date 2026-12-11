@@ -29,8 +29,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Remote Computer ID")]
 [assembly: AssemblyCompany("SINTECH")]
 [assembly: AssemblyCopyright("SINTECH")]
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyVersion("1.1.5.0")]
+[assembly: AssemblyFileVersion("1.1.5.0")]
 
 namespace RemoteComputerID
 {
@@ -951,8 +951,13 @@ namespace RemoteComputerID
             original = s;
             this.apply = apply;
 
+            // Sizes below are in pixels for Segoe UI 9pt at 100% (7x15 average character).
+            // Scaling to the real dialog font fixes clipped controls on machines with
+            // display scaling or a larger Windows text size.
+            SuspendLayout();
             Text = "Remote Computer ID Settings";
-            Font = SystemFonts.MessageBoxFont;
+            Font = DialogFont ?? SystemFonts.MessageBoxFont;
+            AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
@@ -1021,10 +1026,10 @@ namespace RemoteComputerID
             Row(t, "", autoUpdate);
 
             var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
-            var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
-            var ok = new Button { Text = "OK" };
-            var applyBtn = new Button { Text = "Apply" };
-            var reset = new Button { Text = "Defaults", AutoSize = true };
+            var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(75, 23) };
+            var ok = new Button { Text = "OK", AutoSize = true, MinimumSize = new Size(75, 23) };
+            var applyBtn = new Button { Text = "Apply", AutoSize = true, MinimumSize = new Size(75, 23) };
+            var reset = new Button { Text = "Defaults", AutoSize = true, MinimumSize = new Size(75, 23) };
             ok.Click += delegate { this.apply(Collect()); Close(); };
             applyBtn.Click += delegate { this.apply(Collect()); };
             cancel.Click += delegate { Close(); };
@@ -1036,7 +1041,14 @@ namespace RemoteComputerID
             Controls.Add(t);
             CancelButton = cancel;
             Fill(s);
+            ResumeLayout(false);
+            // WinForms scales a multiline TextBox's height twice, so size it from the font.
+            txt.Height = txt.Font.Height * 5 + 8;
+            PerformLayout();
         }
+
+        // Overrides the dialog font (used to check the layout at other text sizes).
+        internal static Font DialogFont;
 
         static void Row(TableLayoutPanel t, string label, Control c)
         {
